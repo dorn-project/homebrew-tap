@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formula:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Check out SHA-256 tap
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+            export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+          fi
+          tap="$(brew --repository dorn-project/tap)"
+          mkdir -p "$tap"
+          git init --object-format=sha256 "$tap"
+          git -C "$tap" remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -C "$tap" -c http.extraHeader="Authorization: Basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git -C "$tap" checkout --detach FETCH_HEAD
+
+      - name: Check style and audit
+        shell: bash
+        run: |
+          if brew command trust >/dev/null 2>&1; then
+            brew trust --formula dorn-project/tap/dorn
+          fi
+          brew style "$(brew --repository dorn-project/tap)/Formula/dorn.rb"
+          brew audit --skip-style dorn-project/tap/dorn
+
+      - name: Install and test the released binary
+        shell: bash
+        run: |
+          version="$(brew info --json=v2 dorn-project/tap/dorn | python3 -c 'import json, sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])')"
+          code="$(curl --silent --show-error --location --output /dev/null --write-out '%{http_code}' \
+            "https://api.github.com/repos/dorn-project/dorn/releases/tags/v$version")"
+          case "$code" in
+            200) ;;
+            404) echo "Dorn $version is not published; skipping install test."; exit 0 ;;
+            *) echo "Release lookup failed (HTTP $code)" >&2; exit 1 ;;
+          esac
+          brew install dorn-project/tap/dorn
+          brew test dorn-project/tap/dorn
