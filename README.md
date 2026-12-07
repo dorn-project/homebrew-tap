@@ -1,6 +1,6 @@
 # Dorn Homebrew tap
 
-Once the release formula is available in this tap, install Dorn with:
+Install Dorn with:
 
 ```sh
 brew install dorn-project/tap/dorn
